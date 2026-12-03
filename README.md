@@ -4,11 +4,21 @@
 
 **Native 4K Image Editing Model based on Flux 2 Klein and DCAE**
 
-🌐 [Project Page](https://tech.vivo.com/BluePixel/) • 🎨 [Demo](https://bluepixel.vivo.com.cn/bluepixel-model) • 🤗 [Turbo](https://huggingface.co/openvivo/BluePixel-Turbo/) / [Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8) • 📄 [Paper](https://arxiv.org/abs/2610.19882) • 🌍 [中文](README_CN.md)
+🌐 [Project Page](https://tech.vivo.com/BluePixel/) • 🎨 [Demo](https://bluepixel.vivo.com.cn/bluepixel-model) • 🤗 [Turbo](https://huggingface.co/openvivo/BluePixel-Turbo/) / [Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8) • 📄 [Paper](https://arxiv.org/abs/2610.19882) • 💬 [Community & Register](#community--registration) • 🌍 [中文](README_CN.md)
+
+</div>
+
+<div id="community--registration" align="center">
+
+| 🌐 Website Registration | 💬 WeChat Discussion Group |
+| :---: | :---: |
+| <img src="assets/qr_register.png" width="160" alt="BluePixel Website Registration QR Code" /> | <img src="assets/qr_wechat_group.jpg" width="160" alt="BluePixel WeChat Discussion Group QR Code" /> |
 
 </div>
 
 ## Updates
+
+2026.12.03 — Updated the [bluepixel-comfyui](https://registry.comfy.org/nodes/bluepixel-comfyui) node to **v0.2.0** and updated the ComfyUI INT8 pipeline ([workflow](workflows/bluepixel_edit_4k_int8.json)) with faster inference speed (~1.25 s/step for the DiT on an H20 GPU) and lower memory footprint: with VAE tiling and offload enabled, peak VRAM usage is **10.2 GB**.
 
 2026.11.17 — Released [BluePixel-Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8), a quantized version with only a slight loss in quality compared to BluePixel-Turbo. We also released the [ComfyUI node](https://registry.comfy.org/nodes/bluepixel-comfyui), which supports both BluePixel-Turbo and BluePixel-Turbo-INT8. Thanks to the ModelScope community for making both models available: [BluePixel-Turbo](https://www.modelscope.cn/models/vivo/BluePixel-Turbo) and [BluePixel-Turbo-INT8](https://www.modelscope.cn/models/vivo/BluePixel-Turbo-INT8).
 
@@ -34,12 +44,12 @@ Four key features of BluePixelModel:
 
 ### ComfyUI Workflows
 
-Install the [BluePixel ComfyUI node](https://registry.comfy.org/nodes/bluepixel-comfyui), then download the appropriate workflow and drag it into ComfyUI:
+Install the [BluePixel ComfyUI node](https://registry.comfy.org/nodes/bluepixel-comfyui) (`>= 0.2.0` for the updated INT8 workflow), then download the appropriate workflow and drag it into ComfyUI:
 
 - [BluePixel-Turbo 4K editing workflow](workflows/bluepixel_edit_4k.json)
 - [BluePixel-Turbo-INT8 4K editing workflow](workflows/bluepixel_edit_4k_int8.json)
 
-Prepare the models according to the node's instructions, select the model in the loader node, and choose an input image in the `Load Image` node. The INT8 workflow also requires the corresponding BluePixel-Turbo components.
+Prepare the models according to the node's instructions, select the model in the loader node, and choose an input image in the `Load Image` node. The INT8 workflow also requires the corresponding `BluePixel-Turbo` base components and the `fp8mixed` text encoder [`qwen_3_8b_fp8mixed.safetensors`](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors) placed under `ComfyUI/models/text_encoders/` (recent ComfyUI versions will prompt for one-click download if missing).
 
 ### Requirements
 

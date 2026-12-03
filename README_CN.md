@@ -4,11 +4,21 @@
 
 **原生 4K 图像编辑模型，基于 Flux 2 Klein 与 DCAE**
 
-🌐 [项目主页](https://tech.vivo.com/BluePixel/) • 🎨 [在线体验](https://bluepixel.vivo.com.cn/bluepixel-model) • 🤗 [Turbo](https://huggingface.co/openvivo/BluePixel-Turbo/) / [Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8) • 📄 [论文](https://arxiv.org/abs/2610.19882) • 🌍 [English](README.md)
+🌐 [项目主页](https://tech.vivo.com/BluePixel/) • 🎨 [在线体验](https://bluepixel.vivo.com.cn/bluepixel-model) • 🤗 [Turbo](https://huggingface.co/openvivo/BluePixel-Turbo/) / [Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8) • 📄 [论文](https://arxiv.org/abs/2610.19882) • 💬 [注册与交流群](#注册与交流群) • 🌍 [English](README.md)
+
+</div>
+
+<div id="注册与交流群" align="center">
+
+| 🌐 网站注册体验 | 💬 微信试用交流群 |
+| :---: | :---: |
+| <img src="assets/qr_register.png" width="160" alt="BluePixel 网站注册码" /> | <img src="assets/qr_wechat_group.jpg" width="160" alt="BluePixel 试用体验交流群二维码" /> |
 
 </div>
 
 ## 更新
+
+2026.12.03 — [bluepixel-comfyui](https://registry.comfy.org/nodes/bluepixel-comfyui) 节点更新至 **0.2.0** 版本，同步更新了新版 ComfyUI INT8 pipeline（[INT8 工作流](workflows/bluepixel_edit_4k_int8.json)），推理速度进一步提升，在 H20 上 DiT 部分约 **1.25 s/step**；在开启 tiling 和 offload 的情况下，峰值显存占用为 **10.2 GB**。
 
 2026.11.17 — 发布 [BluePixel-Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8) 量化版本，相比 BluePixel-Turbo 仅有轻微的效果损失。同时发布 [ComfyUI 节点](https://registry.comfy.org/nodes/bluepixel-comfyui)，支持 BluePixel-Turbo 和 BluePixel-Turbo-INT8 两个模型。感谢魔搭社区在 ModelScope 上提供模型下载：[BluePixel-Turbo](https://www.modelscope.cn/models/vivo/BluePixel-Turbo) 和 [BluePixel-Turbo-INT8](https://www.modelscope.cn/models/vivo/BluePixel-Turbo-INT8)。
 
@@ -34,12 +44,12 @@ BluePixelModel 的四大核心特点：
 
 ### ComfyUI 工作流
 
-安装 [BluePixel ComfyUI 节点](https://registry.comfy.org/nodes/bluepixel-comfyui)，然后下载对应工作流并拖入 ComfyUI：
+安装 [BluePixel ComfyUI 节点](https://registry.comfy.org/nodes/bluepixel-comfyui)（新版 INT8 工作流需 `>= 0.2.0`），然后下载对应工作流并拖入 ComfyUI：
 
 - [BluePixel-Turbo 4K 编辑工作流](workflows/bluepixel_edit_4k.json)
 - [BluePixel-Turbo-INT8 4K 编辑工作流](workflows/bluepixel_edit_4k_int8.json)
 
-按照节点说明准备模型，在加载节点中选择模型，并在 `Load Image` 节点中选择输入图片。INT8 工作流还需要 BluePixel-Turbo 的相应组件。
+按照节点说明准备模型，在加载节点中选择模型，并在 `Load Image` 节点中选择输入图片。INT8 工作流除了需要 `BluePixel-Turbo` 对应基础组件外，还需将官方 `fp8mixed` 文本编码器 [`qwen_3_8b_fp8mixed.safetensors`](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors) 放入 `ComfyUI/models/text_encoders/` 目录（新版 ComfyUI 缺少该文件时会自动弹窗提示一键下载）。
 
 ### 环境要求
 

@@ -36,8 +36,8 @@
         "BluePixel-Turbo-int8",
         "BluePixel-Turbo",
         "bf16",
-        "fp32",
-        false,
+        "bf16",
+        true,
         ""
       ]
     },
@@ -103,6 +103,11 @@
           "name": "image",
           "type": "IMAGE",
           "link": 4
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 100
         }
       ],
       "outputs": [
@@ -191,6 +196,55 @@
         "Node name for S&R": "PreviewImage"
       },
       "widgets_values": []
+    },
+    {
+      "id": 8,
+      "type": "CLIPLoader",
+      "pos": [
+        300,
+        520
+      ],
+      "size": [
+        420,
+        106
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            100
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader",
+        "models": [
+          {
+            "name": "qwen_3_8b_fp8mixed.safetensors",
+            "url": "https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+            "directory": "text_encoders"
+          }
+        ]
+      },
+      "widgets_values": [
+        "qwen_3_8b_fp8mixed.safetensors",
+        "flux2",
+        "default"
+      ]
     }
   ],
   "links": [
@@ -233,12 +287,20 @@
       null,
       null,
       "STRING"
+    ],
+    [
+      100,
+      8,
+      0,
+      3,
+      2,
+      "CLIP"
     ]
   ],
   "groups": [
     {
       "id": 1,
-      "title": "BluePixel-Turbo INT8 Edit \u2014 4K bucket area (fp32 components from BluePixel-Turbo)",
+      "title": "BluePixel-Turbo INT8 Edit — 4K bucket area (fp32 components from BluePixel-Turbo)",
       "bounding": [
         -110,
         20,
@@ -252,7 +314,7 @@
   ],
   "config": {},
   "extra": {
-    "note": "Output locked to 4K pixel budget: 4096*4096 px, aspect ratio preserved on the 64 grid. Small inputs are LANCZOS-upscaled to the budget."
+    "note": "BluePixel INT8 edit with the official ComfyUI fp8mixed Klein text encoder (qwen_3_8b_fp8mixed, CLIPLoader type=flux2). The Generate node's optional CLIP input replaces the pipe's resident bf16 TE (~15.3GB -> 8.07GB on GPU)."
   },
   "version": 0.4
 }
