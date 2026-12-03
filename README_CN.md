@@ -343,12 +343,13 @@ BluePixelModel/
 
 ### 引用
 
-```
-@misc{2026bluepixelmodel,
-    title={BluePixelModel: 4K Resolution Image Editing via Flux 2 Klein with DCAE},
-    author={BluePixelModel Team},
-    howpublished = {\url{https://github.com/vivo/BluePixel}},
-    year={2026}
+```bibtex
+@article{bluepixel2026,
+  title = {BluePixel: Toward Native 4K Agentic Image Editing},
+  author = {Guan, Shanyan and Li, Shiyu and Li, Xin and Chen, Zhizhou and Xu, Yunzhe and Liu, Yuehao and Shen, Ruixue and Zhang, Shiju and Jin, Min and Liu, Qiang and Liu, Junbo and Shi, Penggang and Sun, Sheng and Wang, Xiao and Zhang, Yong and Qi, Zhongang and Li, Wei and Ma, Chao and Tai, Ying and Ge, Yanhao},
+  journal = {arXiv preprint arXiv:2610.19882},
+  url = {https://arxiv.org/abs/2610.19882},
+  year = {2026}
 }
 ```
 
