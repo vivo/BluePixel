@@ -65,7 +65,14 @@ hf download openvivo/BluePixel-Turbo --local-dir ./BluePixel-Turbo
 
 使用支持 BF16 的 CUDA 环境。依赖要求包括 `diffusers>=0.40.0`，完整列表见 `requirements.txt`。
 
-### 单图编辑
+### 两种单卡推理方案
+
+`vins_infer.py` 已对齐线上推理逻辑（整图 `Image.BICUBIC` Resize、严禁中心裁剪、`[3000², 4096²]` 区间内按 64 倍数独立对齐原生分辨率、区间外回落到最近 4K bucket、不做后处理缩放），并提供**两套单卡推理方案**：
+
+1. **全显存驻留单卡方案（同时支持 NVIDIA H20 与昆仑芯 P800）**：将 DiT、FP32 DCAE VAE、BF16 Qwen3-8B Text Encoder 全部常驻在设备显存内，默认不开启 tiling 与 offload。
+2. **低显存 N 卡量化方案（12GB–24GB N 卡）**：使用量化 DiT（`BluePixel-Turbo-INT8`，CUDA 下自动启用 Triton W8A16 融合算子）+ 量化千文 Text Encoder（`qwen_3_8b_fp8mixed.safetensors`），并支持开启 `--vae-tiling` 与 `--offload`。
+
+#### 方案一：全显存驻留单卡推理（H20 / P800）
 
 ```python
 from vins_infer import load_pipeline
@@ -73,6 +80,8 @@ from vins_infer import load_pipeline
 pipe = load_pipeline(
     "BluePixel-Turbo",
     device="cuda",
+    transformer_dtype="auto",  # "fp32"（默认）或 "bf16"
+    offload=False,
     vae_tiling=False,
 )
 
@@ -88,24 +97,50 @@ result = pipe.generate(
 result.save("output.jpg")
 ```
 
-### INT8 模型
+通过启动脚本运行：
 
-INT8 权重版本与 FP32 使用同一个推理脚本：当 `transformer/config.json` 中带有
-`quantization_config` 时自动切换为 INT8 加载（weight-only int8，per-output-channel
-scale），否则按 FP32 加载。INT8 目录只包含 transformer，其余组件（vae /
-text_encoder / tokenizer / scheduler）需通过 `--base-model-dir` 指向 FP32 发布目录。
+```bash
+# NVIDIA H20（FP32 DiT，或设置 TRANSFORMER_DTYPE=bf16）
+MODEL_DIR=BluePixel-Turbo JSONL=assets/test_examples.jsonl OUT_DIR=./output \
+    CUDA_VISIBLE_DEVICES=0 bash run_infer.sh
+
+# 昆仑芯 P800（全显存驻留，XPU CUDA 兼容层）
+PLATFORM=p800 XPU_ID=0 TRANSFORMER_DTYPE=bf16 \
+    MODEL_DIR=BluePixel-Turbo JSONL=assets/test_examples.jsonl OUT_DIR=./output \
+    bash run_infer.sh
+```
+
+#### 方案二：低显存 N 卡推理（量化千文 Text Encoder + INT8 DiT + Tiling + Offload）
+
+准备 [BluePixel-Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8)、[`qwen_3_8b_fp8mixed.safetensors`](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors)，并通过 `--base-model-dir` 指向 `BluePixel-Turbo`（提供 VAE / tokenizer / scheduler 与 Qwen3 结构配置）：
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python vins_infer.py \
-    --model-dir /path/to/bluepixel_..._int8 \
+    --model-dir /path/to/BluePixel-Turbo-INT8 \
     --base-model-dir /path/to/BluePixel-Turbo \
-    --jsonl /path/to/your_tasks.jsonl \
-    --out-dir ./output_int8 \
-    --bucket-area 16777216 \
-    --int8-compute-dtype fp32
+    --text-encoder-path /path/to/qwen_3_8b_fp8mixed.safetensors \
+    --int8-compute-dtype bf16 \
+    --vae-tiling --vae-tile-min 1024 --vae-tile-stride 896 \
+    --offload \
+    --jsonl assets/test_examples.jsonl \
+    --out-dir ./output_low_vram
 ```
 
-### 批量推理
+或使用低显存专用启动脚本：
+
+```bash
+MODEL_DIR=/path/to/BluePixel-Turbo-INT8 \
+BASE_MODEL_DIR=/path/to/BluePixel-Turbo \
+TEXT_ENCODER_PATH=/path/to/qwen_3_8b_fp8mixed.safetensors \
+JSONL=assets/test_examples.jsonl \
+OUT_DIR=./output_low_vram \
+    bash run_infer_low_vram.sh
+```
+
+- **16GB 显卡默认策略**：INT8 DiT（~9.5 GB）常驻显存，Text Encoder 启用 Accelerate 逐层卸载（`--te-seq-offload`），DCAE 启用分块编解码（`1024/896`），4K 峰值显存约 14.6 GB 以内。
+- **≤12GB 显卡**：可附加 `--no-transformer-resident`（或脚本环境变量 `TRANSFORMER_RESIDENT=0`）在非去噪阶段将 DiT 卸载至 CPU；更低显存可开启 `--transformer-seq-offload`（`TRANSFORMER_SEQ_OFFLOAD=1`）。
+
+### 批量推理与输出
 
 准备一个 jsonl 文件，每行一条任务，包含 `image_name`（输入图像路径）和 `edit_prompt`（编辑指令）字段：
 
@@ -113,35 +148,16 @@ CUDA_VISIBLE_DEVICES=0 python vins_infer.py \
 {"image_name": "/path/to/input.png", "edit_prompt": "make the hair red"}
 ```
 
-直接运行：
-
-```bash
-CUDA_VISIBLE_DEVICES=0 python vins_infer.py \
-    --model-dir BluePixel-Turbo \
-    --jsonl /path/to/your_tasks.jsonl \
-    --out-dir ./output \
-    --bucket-area 16777216 \
-    --steps 4 \
-    --cps-eta 0.9 \
-    --mu-mode training \
-    --seed 42 \
-    --instruction-field edit_prompt
-```
-
-也可以通过启动脚本运行同一任务；脚本的模型路径默认为占位路径，需要设置 `MODEL_DIR`：
-
-```bash
-MODEL_DIR=BluePixel-Turbo JSONL=/path/to/your_tasks.jsonl OUT_DIR=./output \
-    CUDA_VISIBLE_DEVICES=0 bash run_infer.sh
-```
-
 输出按 `--out-dir/seed{N}/` 分目录，并写出 `results.jsonl`（原始 jsonl 行 + `edit_image` 字段）。
 `--resume`（默认开启）会跳过已存在的输出文件，`--no-resume` 重新生成并覆盖。
 
 ### 推荐分辨率
 
-BluePixel 原生支持 4K，通过 `--bucket-area` 控制输出像素数。实现上与参考发布流程一致：
-先按面积和宽高比选择对齐 bucket（边长按 `--bucket-multiple 64` 对齐），再做 resize+center-crop。
+BluePixel 原生支持 4K，通过 `--bucket-area` 控制输出像素数。在默认 4K 模式（`--bucket-area 16777216`）下：
+输入像素面积在 `[3000×3000, 4096×4096]` 区间内时，保持原图宽高比并将宽高各自四舍五入对齐到 `--bucket-multiple 64`；
+超出该区间时按最接近宽高比匹配 4K bucket，并统一执行整图 `Image.BICUBIC` 缩放（不裁剪）。
+
+> **训推差异说明**：训练阶段采用 14 个固定宽高比 bucket 与 `cover + center-crop` 裁剪（`resize_mode="crop"`）；当前线上与 `vins_infer.py` 推理采用整图无裁剪 `Image.BICUBIC` 缩放（`resize_mode="resize"`），解码后直接输出目标对齐尺寸、不做后处理缩放。完整预处理流程与训推不一致现状请参见 [docs/PREPROCESSING_CN.md](docs/PREPROCESSING_CN.md)。
 
 ```python
 bucket_area = {
@@ -160,15 +176,14 @@ bucket_area = {
 | `--cps-eta` | 0.9 | CPS 采样随机性（0 = 确定性 Euler） |
 | `--bucket-area` | 16777216 | 目标像素数（4K = 4096×4096） |
 | `--mu-mode` | `training` | sigma shift 模式（`none` / `empirical` / `training`） |
-| `--dtype` | bf16 | text encoder 与 latent dtype |
-| `--int8-compute-dtype` | fp32 | INT8 模型前向计算 dtype（`fp32` / `bf16`） |
+| `--dtype` | `bf16` | text encoder 与 latent dtype |
+| `--transformer-dtype` | `auto` | 非量化 DiT 精度（`auto`=`fp32`，或 `bf16`） |
+| `--int8-compute-dtype` | `bf16` | INT8 前向计算 dtype（`bf16` 在 CUDA 下启用 Triton W8A16） |
 
-### 显存优化
+### 显存占用参考
 
-对于显存受限的设备，可以启用 VAE tiling：命令行添加 `--vae-tiling`。
-
-FP32 transformer 常驻显存约 36 GB（权重 36.3 GB + VAE 2.7 GB + text encoder bf16 8.2 GB），
-4K 推理建议 80 GB 以上显存；INT8 transformer 权重约 9.1 GB，显存占用显著更低。
+- **全显存驻留（H20 / P800）**：FP32 DiT（~36.3 GB）或 BF16 DiT（~18.2 GB）+ FP32 VAE（~2.7 GB）+ BF16 Qwen3-8B（~15.3 GB），适合 80–96 GB 单卡设备。
+- **低显存量化（N 卡）**：INT8 DiT（~9.5 GB）+ `qwen_3_8b_fp8mixed.safetensors`（~8.1 GB）+ FP32 VAE（~2.7 GB），配合 `--vae-tiling` 与 `--offload`。
 
 ### 命令行参数
 
@@ -176,9 +191,10 @@ FP32 transformer 常驻显存约 36 GB（权重 36.3 GB + VAE 2.7 GB + text enco
 |------|------|--------|------|
 | `--model-dir` | str | **必填** | 模型权重目录（INT8 自动识别） |
 | `--base-model-dir` | str | `None` | 存放 vae/text_encoder/tokenizer/scheduler 的目录（默认同 `--model-dir`） |
+| `--text-encoder-path` | str | `None` | 可选量化 Qwen3 text encoder（如 `qwen_3_8b_fp8mixed.safetensors` 或量化目录） |
 | `--jsonl` | str | **必填** | 任务列表 jsonl 文件 |
 | `--out-dir` | str | **必填** | 输出目录（按 seed 分子目录） |
-| `--device` | str | `cuda` | 推理设备 |
+| `--device` | str | `cuda` | 推理设备（`cuda` / `cuda:0` / `auto` / `xpu` / `cpu`） |
 | `--image-field` | str | `image_name` | 输入图像路径字段名 |
 | `--instruction-field` | str | `edit_prompt` | 编辑指令字段名 |
 | `--task-types` | list | `None` | 仅处理指定 task_type |
@@ -193,11 +209,18 @@ FP32 transformer 常驻显存约 36 GB（权重 36.3 GB + VAE 2.7 GB + text enco
 | `--mu-mode` | str | `training` | sigma shift 模式（`none` / `empirical` / `training`） |
 | `--sigma-image-seq-len` | int | `None` | 覆盖 sigma shift 使用的序列长度 |
 | `--dtype` | str | `bf16` | text encoder / latent dtype |
-| `--int8-compute-dtype` | str | `fp32` | INT8 前向计算 dtype |
+| `--transformer-dtype` | str | `auto` | 非量化 DiT dtype（`auto` / `fp32` / `bf16`） |
+| `--int8-compute-dtype` | str | `bf16` | INT8 前向计算 dtype（`bf16` / `fp32`） |
 | `--bucket-ratios` | list | 默认 14 种 | bucket 宽高比集合 |
 | `--bucket-area` | int | `16777216` | bucket 目标面积（4K） |
 | `--bucket-multiple` | int | `64` | bucket 边长对齐粒度 |
 | `--vae-tiling` | flag | `False` | 启用 VAE tiling 以节省显存 |
+| `--vae-tile-min` | int | `1024` | VAE tile 尺寸（需为 64 的倍数） |
+| `--vae-tile-stride` | int | `None` | VAE tile 步长（`tile_min<=1024` 时默认 `896`；需为 64 的倍数） |
+| `--offload` / `--no-offload` | flag | `False` | 开启 CPU/GPU 分阶段卸载（默认全显存驻留） |
+| `--te-seq-offload` / `--no-te-seq-offload` | flag | `auto` | `--offload` 下对 text encoder 启用 Accelerate 逐层卸载 |
+| `--transformer-resident` / `--no-transformer-resident` | flag | `auto` | `--offload` 下 DiT 是否常驻 GPU（INT8 默认为 True） |
+| `--transformer-seq-offload` | flag | `False` | `--offload` 下对 DiT 启用 Accelerate 逐层卸载 |
 | `--no-resume` | flag | `False` | 重跑全部选中任务并覆盖输出 |
 | `--no-results-jsonl` | flag | `False` | 不写出 results.jsonl |
 | `--dry-run` | flag | `False` | 只打印任务计划，不执行推理 |
@@ -306,8 +329,12 @@ Input Image (4096×4096) + Edit Prompt
 
 ```
 BluePixelModel/
-├── vins_infer.py                     # 单卡推理脚本（FP32 / INT8 自动识别，支持断点续传）
-├── run_infer.sh                      # 单卡推理启动脚本（一键测试）
+├── vins_infer.py                     # 单卡推理脚本（FP32 / INT8，支持全显存驻留与低显存模式）
+├── run_infer.sh                      # 全显存驻留启动脚本（H20 / P800）
+├── run_infer_low_vram.sh             # 低显存 N 卡启动脚本（INT8 DiT + FP8 Qwen3）
+├── docs/
+│   ├── PREPROCESSING.md              # 预处理流程与训推差异说明（英文）
+│   └── PREPROCESSING_CN.md           # 预处理流程与训推差异说明（中文）
 ├── assets/
 │   ├── test_input.jpg                # 夜景人像（毛衣改色）
 │   ├── test_hiking.jpg               # 户外人像（外套改色）

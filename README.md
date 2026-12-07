@@ -65,7 +65,14 @@ hf download openvivo/BluePixel-Turbo --local-dir ./BluePixel-Turbo
 
 Use a CUDA environment with BF16 support. The dependencies include `diffusers>=0.40.0`; see `requirements.txt` for the full list.
 
-### Single Image Editing
+### Inference Modes
+
+`vins_infer.py` aligns with the production inference pipeline (crop-free full-frame `Image.BICUBIC` resize, native 64-multiple sizing inside `[3000², 4096²]`, closest 4K bucket outside that range, no post-inference resize) and provides **two single-card inference profiles**:
+
+1. **Full-Resident Single Card (NVIDIA H20 & Kunlunxin P800)**: holds the DiT, FP32 DCAE VAE, and BF16 Qwen3-8B text encoder entirely in device memory (`--no-offload`, no tiling by default).
+2. **Low-VRAM NVIDIA GPU (12GB–24GB)**: uses the INT8 weight-only DiT (`BluePixel-Turbo-INT8`, accelerated by Triton W8A16 on CUDA) together with the quantized Qwen3-8B text encoder (`qwen_3_8b_fp8mixed.safetensors`), plus `--vae-tiling` and `--offload`.
+
+#### Mode 1: Full-Resident Single Card (H20 / P800)
 
 ```python
 from vins_infer import load_pipeline
@@ -73,6 +80,8 @@ from vins_infer import load_pipeline
 pipe = load_pipeline(
     "BluePixel-Turbo",
     device="cuda",
+    transformer_dtype="auto",  # "fp32" (default) or "bf16"
+    offload=False,
     vae_tiling=False,
 )
 
@@ -88,52 +97,55 @@ result = pipe.generate(
 result.save("output.jpg")
 ```
 
-### INT8 Model
+Run batch inference on H20 or Kunlunxin P800 (via XPU CUDA-compatibility layer):
 
-The INT8 release uses the same script: when `transformer/config.json` carries a
-`quantization_config`, the transformer is loaded as weight-only int8
-(per-output-channel scale); otherwise FP32 is used. An INT8 directory only holds
-the transformer, so point `--base-model-dir` at the FP32 release for
-vae / text_encoder / tokenizer / scheduler.
+```bash
+# NVIDIA H20 (FP32 DiT, or set TRANSFORMER_DTYPE=bf16)
+MODEL_DIR=BluePixel-Turbo JSONL=assets/test_examples.jsonl OUT_DIR=./output \
+    CUDA_VISIBLE_DEVICES=0 bash run_infer.sh
+
+# Kunlunxin P800 (full-resident, XPU CUDA-compat runtime)
+PLATFORM=p800 XPU_ID=0 TRANSFORMER_DTYPE=bf16 \
+    MODEL_DIR=BluePixel-Turbo JSONL=assets/test_examples.jsonl OUT_DIR=./output \
+    bash run_infer.sh
+```
+
+#### Mode 2: Low-VRAM NVIDIA GPU (Quantized Qwen3 + INT8 DiT + Tiling + Offload)
+
+Download [BluePixel-Turbo-INT8](https://huggingface.co/openvivo/BluePixel-Turbo-INT8) and [`qwen_3_8b_fp8mixed.safetensors`](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors), and point `--base-model-dir` at `BluePixel-Turbo` (for VAE / tokenizer / scheduler / Qwen3 config):
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python vins_infer.py \
-    --model-dir /path/to/bluepixel_..._int8 \
+    --model-dir /path/to/BluePixel-Turbo-INT8 \
     --base-model-dir /path/to/BluePixel-Turbo \
-    --jsonl /path/to/your_tasks.jsonl \
-    --out-dir ./output_int8 \
-    --bucket-area 16777216 \
-    --int8-compute-dtype fp32
+    --text-encoder-path /path/to/qwen_3_8b_fp8mixed.safetensors \
+    --int8-compute-dtype bf16 \
+    --vae-tiling --vae-tile-min 1024 --vae-tile-stride 896 \
+    --offload \
+    --jsonl assets/test_examples.jsonl \
+    --out-dir ./output_low_vram
 ```
 
-### Batch Inference
+Or use the dedicated launch script:
+
+```bash
+MODEL_DIR=/path/to/BluePixel-Turbo-INT8 \
+BASE_MODEL_DIR=/path/to/BluePixel-Turbo \
+TEXT_ENCODER_PATH=/path/to/qwen_3_8b_fp8mixed.safetensors \
+JSONL=assets/test_examples.jsonl \
+OUT_DIR=./output_low_vram \
+    bash run_infer_low_vram.sh
+```
+
+- On **16GB GPUs**: default settings keep INT8 DiT (~9.5 GB) resident on GPU, use Accelerate layer-wise CPU offload for the text encoder (`--te-seq-offload`), and enable DCAE tiling (`1024/896`), fitting 4K inference under ~14.6 GB peak VRAM.
+- On **<=12GB GPUs**: pass `--no-transformer-resident` (`TRANSFORMER_RESIDENT=0`) to stage the DiT to CPU during VAE decode, or `--transformer-seq-offload` (`TRANSFORMER_SEQ_OFFLOAD=1`) for layer-wise DiT offload.
+
+### Batch Inference & Output
 
 Prepare a jsonl file with one task per line, each containing `image_name` (input image path) and `edit_prompt` (editing instruction) fields:
 
 ```json
 {"image_name": "/path/to/input.png", "edit_prompt": "make the hair red"}
-```
-
-Run directly:
-
-```bash
-CUDA_VISIBLE_DEVICES=0 python vins_infer.py \
-    --model-dir BluePixel-Turbo \
-    --jsonl /path/to/your_tasks.jsonl \
-    --out-dir ./output \
-    --bucket-area 16777216 \
-    --steps 4 \
-    --cps-eta 0.9 \
-    --mu-mode training \
-    --seed 42 \
-    --instruction-field edit_prompt
-```
-
-Alternatively, run the same task through the launch script. Its default model path is a placeholder, so set `MODEL_DIR`:
-
-```bash
-MODEL_DIR=BluePixel-Turbo JSONL=/path/to/your_tasks.jsonl OUT_DIR=./output \
-    CUDA_VISIBLE_DEVICES=0 bash run_infer.sh
 ```
 
 Outputs go to `--out-dir/seed{N}/`; a `results.jsonl` is written with the original
@@ -143,8 +155,13 @@ files, `--no-resume` regenerates and overwrites them.
 ### Recommended Resolutions
 
 BluePixel natively supports 4K. Control output pixel count via `--bucket-area`.
-The bucket is selected by aspect ratio and aligned to `--bucket-multiple 64`
-before resize+center-crop, matching the reference release pipeline.
+In 4K mode (`--bucket-area 16777216`), inputs whose pixel count falls within
+`[3000*3000, 4096*4096]` keep their own aspect ratio with width and height
+independently rounded to multiples of `--bucket-multiple` (`64`), while inputs
+outside that range are full-frame resized (without cropping) to the closest
+64-aligned bucket.
+
+> **Training vs. Inference Note**: Training uses 14 fixed aspect-ratio buckets with `cover + center-crop` (`resize_mode="crop"`), whereas production and `vins_infer.py` inference use crop-free full-frame `Image.BICUBIC` resizing (`resize_mode="resize"`) and output at the aligned target size without post-inference resizing. See [docs/PREPROCESSING.md](docs/PREPROCESSING.md) for the full pipeline and training–inference differences.
 
 ```python
 bucket_area = {
@@ -163,16 +180,14 @@ bucket_area = {
 | `--cps-eta` | 0.9 | CPS sampler stochasticity (0 = deterministic Euler) |
 | `--bucket-area` | 16777216 | Target pixel count (4K = 4096×4096) |
 | `--mu-mode` | `training` | Sigma shift mode (`none` / `empirical` / `training`) |
-| `--dtype` | bf16 | Text encoder and latent dtype |
-| `--int8-compute-dtype` | fp32 | INT8 forward compute dtype (`fp32` / `bf16`) |
+| `--dtype` | `bf16` | Text encoder and latent dtype |
+| `--transformer-dtype` | `auto` | Non-quantized DiT dtype (`auto`=`fp32`, or `bf16`) |
+| `--int8-compute-dtype` | `bf16` | INT8 forward compute dtype (`bf16` enables Triton W8A16 on CUDA) |
 
-### Memory Optimization
+### Memory Footprint
 
-For devices with limited memory, add `--vae-tiling` in the command line.
-
-The FP32 transformer needs ~36 GB of resident weights (36.3 GB transformer + 2.7 GB VAE
-+ 8.2 GB bf16 text encoder), so 4K inference is best on 80 GB+ GPUs. The INT8
-transformer weights are ~9.1 GB.
+- **Full-resident (FP32 / BF16)**: FP32 DiT (~36.3 GB) or BF16 DiT (~18.2 GB) + FP32 VAE (~2.7 GB) + BF16 Qwen3-8B (~15.3 GB), suitable for 80–96 GB cards such as H20 and P800.
+- **Low-VRAM Quantized**: INT8 DiT (~9.5 GB) + `qwen_3_8b_fp8mixed.safetensors` (~8.1 GB) + FP32 VAE (~2.7 GB) with `--vae-tiling` and `--offload`.
 
 ### Command-line Arguments
 
@@ -180,9 +195,10 @@ transformer weights are ~9.1 GB.
 |------|------|--------|------|
 | `--model-dir` | str | **Required** | Model weights directory (INT8 auto-detected) |
 | `--base-model-dir` | str | `None` | Directory with vae/text_encoder/tokenizer/scheduler (defaults to `--model-dir`) |
+| `--text-encoder-path` | str | `None` | Optional quantized Qwen3 text encoder (`.safetensors` such as `qwen_3_8b_fp8mixed.safetensors`, or quantized dir) |
 | `--jsonl` | str | **Required** | Task list jsonl file |
 | `--out-dir` | str | **Required** | Output directory (per-seed subdirectories) |
-| `--device` | str | `cuda` | Inference device |
+| `--device` | str | `cuda` | Inference device (`cuda`, `cuda:0`, `auto`, `xpu`, `cpu`) |
 | `--image-field` | str | `image_name` | Input image path field name |
 | `--instruction-field` | str | `edit_prompt` | Editing instruction field name |
 | `--task-types` | list | `None` | Only process the given task types |
@@ -197,11 +213,18 @@ transformer weights are ~9.1 GB.
 | `--mu-mode` | str | `training` | Sigma shift mode (`none` / `empirical` / `training`) |
 | `--sigma-image-seq-len` | int | `None` | Override sequence length used for sigma shift |
 | `--dtype` | str | `bf16` | Text encoder / latent dtype |
-| `--int8-compute-dtype` | str | `fp32` | INT8 forward compute dtype |
+| `--transformer-dtype` | str | `auto` | Non-quantized DiT dtype (`auto` / `fp32` / `bf16`) |
+| `--int8-compute-dtype` | str | `bf16` | INT8 forward compute dtype (`bf16` / `fp32`) |
 | `--bucket-ratios` | list | 14 defaults | Bucket aspect-ratio set |
 | `--bucket-area` | int | `16777216` | Bucket target area (4K) |
 | `--bucket-multiple` | int | `64` | Bucket side alignment |
 | `--vae-tiling` | flag | `False` | Enable VAE tiling to save memory |
+| `--vae-tile-min` | int | `1024` | VAE tile sample size (divisible by 64) |
+| `--vae-tile-stride` | int | `None` | VAE tile stride (defaults to `896` for `tile_min<=1024`; divisible by 64) |
+| `--offload` / `--no-offload` | flag | `False` | Enable CPU/GPU stage offload (default: full-resident) |
+| `--te-seq-offload` / `--no-te-seq-offload` | flag | `auto` | Layer-wise Accelerate offload for text encoder under `--offload` |
+| `--transformer-resident` / `--no-transformer-resident` | flag | `auto` | Keep DiT resident on GPU under `--offload` (defaults to `True` for INT8) |
+| `--transformer-seq-offload` | flag | `False` | Layer-wise Accelerate offload for DiT under `--offload` |
 | `--no-resume` | flag | `False` | Regenerate all selected tasks and overwrite outputs |
 | `--no-results-jsonl` | flag | `False` | Skip writing results.jsonl |
 | `--dry-run` | flag | `False` | Print task plan only, do not run inference |
@@ -310,8 +333,12 @@ Input Image (4096×4096) + Edit Prompt
 
 ```
 BluePixelModel/
-├── vins_infer.py                     # Single-GPU inference (FP32 / INT8, resume support)
-├── run_infer.sh                      # Single-GPU launch script (one-command test)
+├── vins_infer.py                     # Single-GPU inference (FP32 / INT8, resident & low-VRAM modes)
+├── run_infer.sh                      # Full-resident launch script (H20 / P800)
+├── run_infer_low_vram.sh             # Low-VRAM NVIDIA GPU launch script (INT8 DiT + FP8 Qwen3)
+├── docs/
+│   ├── PREPROCESSING.md              # Preprocessing pipeline & training–inference differences (EN)
+│   └── PREPROCESSING_CN.md           # Preprocessing pipeline & training–inference differences (CN)
 ├── assets/
 │   ├── test_input.jpg                # Night portrait (sweater color editing)
 │   ├── test_hiking.jpg               # Hiking portrait (jacket color editing)
